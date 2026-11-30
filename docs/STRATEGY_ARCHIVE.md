@@ -52,3 +52,22 @@ Tài liệu lưu trữ cấu hình chiến lược đang chạy thực tế trê
 | **SMC `M5`: `BOS+OB+PD` (không `H1`)** | `33` lệnh · WR `33.3%` · MaxDD `$77.07` · `-$70.88` | `11` lệnh · WR `36.4%` · `-$8.93` | `6` lệnh · WR `33.3%` · `-$14.48` | Ngược xu hướng lớn nên gãy liên tục. |
 | **SMC `M5`: `BOS+OB+PD + H1` (`24h`)** | `44` lệnh · WR `59.1%` · **MaxDD `$214.92`** · `+$430.94` | `11` lệnh · WR `72.7%` · `+$85.44` | `5` lệnh · WR `20.0%` · `-$23.80` | MaxDD quá lớn (`$214.92`), tuần gần nhất WR `20%`, chạy rạng sáng thực tế bị giãn spread. |
 | **SMC `M15`: `BOS+OB+PD + H1` (`07–17`)** | `8` lệnh · WR `50.0%` · MaxDD `$28.55` · `+$39.19` | `2` lệnh · WR `50.0%` · `+$27.82` | `0` lệnh (`$0`) | Tần suất kèo rất thưa. |
+
+---
+
+## 4. Nghiên cứu `M15 ICT` (`MSS+FVG` & `FVG-Retest` trên khung `M15`)
+
+- **Dữ liệu kiểm tra (Capital.com `GOLD`):** `M5=7999`, `M15=3999` (`28/09 – 26/11 21:00 VN`), `H1=1821`, `spread=$0.50`, vốn đầu `$100`.
+- **Chạy độc lập `52` ngày (`05/10 – 26/11 VN`):** Toàn bộ 5 biến thể đều âm (`-$28.11` đến `-$51.58`):
+  - `MSS+FVG + Asia+PD + H1 (07–17)`: `8` lệnh (`2W/6L`, WR `25.0%`), MaxDD `$78.23`, **`-$51.58`**.
+  - `MSS+FVG + Asia+PD + H1 (KZ)`: `13` lệnh (`6W/7L`, WR `46.2%`), MaxDD `$63.11`, **`-$28.11`**.
+  - `MSS+FVG + Asia only + H1 (07–17)`: `8` lệnh (`2W/6L`, WR `25.0%`), MaxDD `$78.23`, **`-$51.58`**.
+  - `MSS+FVG + Asia+PD (No H1, 07–17)`: `11` lệnh (`4W/7L`, WR `36.4%`), MaxDD `$50.65`, **`-$50.65`**.
+  - `FVG-Retest + Asia+PD + H1 (07–17)`: `7` lệnh (`2W/5L`, WR `28.6%`), MaxDD `$57.37`, **`-$45.40`**.
+- **So sánh ghép cặp (`33 ngày` / `16–21/11` / `23–26/11` trên cùng bộ chạy đối chứng):**
+  - `Current (ICT_M5 + M15_INTRADAY PB)`: `45` lệnh (WR `57.8%`, DD `$68.33`, **`+$147.96`**) | `19` lệnh (`+$93.52`) | `4` lệnh (`+$22.47`).
+  - `ICT_M5 + M15_ICT`: `32` lệnh (WR `53.1%`, DD `$67.01`, **`-$44.06`**) | `16` lệnh (`-$12.61`) | `3` lệnh (`-$35.09`).
+  - `ICT_M5 + M15_ICT + M15_INTRADAY` (cả 3): `56` lệnh (WR `58.9%`, **DD `$82.30`**, `+$220.41`) | `23` lệnh (`+$162.06`) | `4` lệnh (WR `25.0%`, **`-$17.63`**).
+  - `M15_ICT only`: `11` lệnh (WR `45.5%`, DD `$48.97`, **`-$37.29`**) | `2` lệnh (`-$15.67`) | `1` lệnh (`-$13.54`).
+  - `M15_ICT + M15_INTRADAY PB`: `15` lệnh (WR `46.7%`, DD `$53.36`, **`-$30.72`**) | `8` lệnh (`+$107.74`) | `2` lệnh (`+$3.92`).
+- **Kết luận giữ nguyên `ict_intraday,m15_intraday`:** Chờ `3` nến `M15` (`45 phút`) mới xác nhận `MSS+FVG` làm SL cấu trúc bị đẩy rộng (`$10.66–$18.95`/lệnh thua) và hụt các nhịp quét nhanh phiên London/NY, nên không thêm `m15_ict` vào bot.
