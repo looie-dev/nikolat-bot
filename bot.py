@@ -39,10 +39,22 @@ class TradingBot:
         notifier: Optional[TelegramNotifier] = None,
         news_filter: Optional[NewsFilter] = None,
     ):
+        if cfg.bot_state_file:
+            self._bot_state_path = Path(cfg.bot_state_file)
+        elif cfg.broker.paper_state_file:
+            self._bot_state_path = Path(cfg.broker.paper_state_file).with_name("bot_state.json")
+        else:
+            self._bot_state_path = Path("data/bot_state.json")
+
         self.cfg = cfg
         self.broker = broker or create_broker(cfg.broker)
         self.notifier = notifier or TelegramNotifier(cfg.telegram)
-        self.news_filter = news_filter or NewsFilter(buffer_minutes=cfg.risk.news_buffer_minutes)
+        news_cache_path = self._bot_state_path.with_name("news_cache.json")
+        self.news_filter = news_filter or NewsFilter(
+            buffer_minutes=cfg.risk.news_buffer_minutes,
+            cache_path=news_cache_path,
+            remote_key=f"news:{news_cache_path.name}",
+        )
         self.profiles = cfg.active_profiles
         self._strategies = {
             p.name: create_strategy(p.strategy) for p in self.profiles
@@ -58,12 +70,6 @@ class TradingBot:
             loss_streak_reduce_after=cfg.risk.loss_streak_reduce_after,
             loss_streak_risk_factor=cfg.risk.loss_streak_risk_factor,
         )
-        if cfg.bot_state_file:
-            self._bot_state_path = Path(cfg.bot_state_file)
-        elif cfg.broker.paper_state_file:
-            self._bot_state_path = Path(cfg.broker.paper_state_file).with_name("bot_state.json")
-        else:
-            self._bot_state_path = Path("data/bot_state.json")
 
         self._tracked_positions: Dict[str, Position] = {}
         self._position_modes: Dict[str, str] = {}
@@ -228,7 +234,7 @@ class TradingBot:
             self._tracked_positions[pos.position_id] = pos
             self._position_opened_at.setdefault(pos.position_id, now_sec)
             self._position_mfe_price.setdefault(pos.position_id, pos.entry_price)
-        self.news_filter.refresh(force=True)
+        self.news_filter.refresh()
         if self.cfg.manual_confirm_tracking or isinstance(self.notifier, TelegramNotifier):
             offset = self.notifier.get_latest_update_offset()
             if isinstance(offset, int):

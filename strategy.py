@@ -66,6 +66,8 @@ def is_in_trading_session(timestamp_sec: int, cfg: StrategyConfig) -> bool:
     if not cfg.use_session_filter:
         return True
     hour = datetime.fromtimestamp(int(timestamp_sec), tz=timezone.utc).hour
+    if cfg.session_windows_utc:
+        return any(start <= hour < end for start, end in cfg.session_windows_utc)
     if cfg.session_start_utc <= cfg.session_end_utc:
         return cfg.session_start_utc <= hour < cfg.session_end_utc
     return hour >= cfg.session_start_utc or hour < cfg.session_end_utc
@@ -589,8 +591,8 @@ def evaluate_trade_management(
     macd_h_prev = cache.macd_hist[idx - 1]
     is_buy = side.upper() == "BUY"
 
-    # 1. Trend structure broken -> close early (skip for ICT whose SL sits behind structural liquidity)
-    if not is_ict:
+    # 1. Trend structure broken -> close early (disabled for ICT and modes with close_now off)
+    if not is_ict and cfg.enable_early_exit_close_now:
         if is_buy and close_p < ema_f and macd_l < macd_s and macd_h < 0.0 and rsi < 45.0:
             return TradeAdvice("close_now", None, f"Gãy EMA{cfg.ema_fast}, MACD âm, RSI={rsi:.1f}")
         if not is_buy and close_p > ema_f and macd_l > macd_s and macd_h > 0.0 and rsi > 55.0:

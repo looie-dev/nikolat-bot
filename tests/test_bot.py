@@ -207,15 +207,24 @@ class TestStrategy(unittest.TestCase):
         # Counter H1 bias blocks ICT signal
         self.assertIsNone(strat.evaluate_latest(candles, htf_candles=h1_bear))
 
-        # Outside Killzone (11:00 UTC) blocks ICT signal
+        # Outside Killzone (12:00 UTC) blocks ICT signal (C1 skips 12:00 UTC)
         outside = list(candles)
-        outside[-1] = dict(outside[-1], time=int(datetime(2026, 11, 26, 11, 0, tzinfo=timezone.utc).timestamp()))
+        outside[-1] = dict(outside[-1], time=int(datetime(2026, 11, 26, 12, 0, tzinfo=timezone.utc).timestamp()))
         self.assertIsNone(strat.evaluate_latest(outside, htf_candles=h1_bull))
 
-        # ICT trade management skips EMA close_now, keeps BE / lock protection
+        # m15_intraday preset restricts trading to 07-10 & 13-16 UTC and disables close_now
+        m15_cfg = STRATEGY_PRESETS["m15_intraday"]
+        from strategy import is_in_trading_session
+        self.assertTrue(is_in_trading_session(int(datetime(2026, 11, 26, 8, 0, tzinfo=timezone.utc).timestamp()), m15_cfg))
+        self.assertTrue(is_in_trading_session(int(datetime(2026, 11, 26, 14, 0, tzinfo=timezone.utc).timestamp()), m15_cfg))
+        self.assertFalse(is_in_trading_session(int(datetime(2026, 11, 26, 11, 0, tzinfo=timezone.utc).timestamp()), m15_cfg))
+        self.assertFalse(is_in_trading_session(int(datetime(2026, 11, 26, 12, 0, tzinfo=timezone.utc).timestamp()), m15_cfg))
+        self.assertFalse(is_in_trading_session(int(datetime(2026, 11, 26, 16, 0, tzinfo=timezone.utc).timestamp()), m15_cfg))
+
+        # Both ict_intraday and m15_intraday skip EMA close_now while keeping BE/lock protection
         bear_bars = _make_candles([3520.0 - i * 1.2 for i in range(70)], start_ts=candles[-1]["time"], step=300, spread=0.5)
-        adv = evaluate_trade_management("BUY", 3500.0, 3490.0, 3520.0, 3502.0, bear_bars, ict_cfg)
-        self.assertIsNone(adv)
+        self.assertIsNone(evaluate_trade_management("BUY", 3500.0, 3490.0, 3520.0, 3502.0, bear_bars, ict_cfg))
+        self.assertIsNone(evaluate_trade_management("BUY", 3500.0, 3490.0, 3520.0, 3502.0, bear_bars, m15_cfg))
 
 
 class TestRiskAndNews(unittest.TestCase):
@@ -326,6 +335,73 @@ class TestRiskAndNews(unittest.TestCase):
 
         blocked_far, _ = nf.check_blocked(now_sec=1700000000 + 1800)
         self.assertFalse(blocked_far)
+
+    def test_news_filter_disk_cache_and_429_preserves_events(self):
+        import email.message
+        import io
+        import urllib.error
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            cache_path = Path(tmpdir) / "news_cache.json"
+            sample_feed = json.dumps(
+                [
+                    {
+                        "title": "ISM Manufacturing PMI",
+                        "country": "USD",
+                        "impact": "High",
+                        "date": datetime.now(timezone.utc).isoformat(),
+                    },
+                    {
+                        "title": "Low impact item",
+                        "country": "USD",
+                        "impact": "Low",
+                        "date": datetime.now(timezone.utc).isoformat(),
+                    },
+                ]
+            ).encode("utf-8")
+
+            class _FakeResp:
+                def __init__(self, body):
+                    self._body = body
+
+                def read(self):
+                    return self._body
+
+                def __enter__(self):
+                    return self
+
+                def __exit__(self, *args):
+                    return False
+
+            with patch("news_filter.urllib.request.urlopen", return_value=_FakeResp(sample_feed)) as mock_open:
+                nf1 = NewsFilter(buffer_minutes=15, refresh_seconds=21600, cache_path=cache_path)
+                nf1.refresh()
+                self.assertEqual(mock_open.call_count, 1)
+                self.assertEqual(len(nf1._events), 1)
+                self.assertTrue(cache_path.exists())
+
+            # Restart loads fresh cache from disk without calling network
+            with patch("news_filter.urllib.request.urlopen", side_effect=AssertionError("should not fetch")) as mock_open2:
+                nf2 = NewsFilter(buffer_minutes=15, refresh_seconds=21600, cache_path=cache_path)
+                nf2.refresh()
+                self.assertEqual(mock_open2.call_count, 0)
+                self.assertEqual(len(nf2._events), 1)
+                self.assertEqual(nf2._events[0].title, "ISM Manufacturing PMI")
+
+            # Forced refresh hitting HTTP 429 preserves cached events and backs off
+            hdrs = email.message.Message()
+            hdrs["Retry-After"] = "1200"
+            err_429 = urllib.error.HTTPError(
+                url="https://example.test",
+                code=429,
+                msg="Too Many Requests",
+                hdrs=hdrs,
+                fp=io.BytesIO(b""),
+            )
+            with patch("news_filter.urllib.request.urlopen", side_effect=err_429):
+                nf2.refresh(force=True)
+                self.assertEqual(len(nf2._events), 1)
+                self.assertGreater(nf2._next_retry_at, 0.0)
 
     def test_telegram_buy_now_message_format(self):
         notifier = TelegramNotifier(TelegramConfig(bot_token="tok", chat_id="123"))

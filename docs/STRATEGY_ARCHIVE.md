@@ -8,13 +8,13 @@ Tài liệu lưu trữ cấu hình chiến lược đang chạy thực tế trê
 
 | Mode | Khung vào | Logic cốt lõi | Lọc khung lớn | Giờ giao dịch (UTC / VN) | SL / TP |
 | :--- | :---: | :--- | :---: | :---: | :--- |
-| **`ict_intraday`** | `M5` | Quét thanh khoản **Asia H/L (`00–07 UTC`) / Swing H/L** → nến xung lực `>= 0.4×ATR` tạo **MSS + Fair Value Gap (FVG)** | `H1 EMA 20/50` | Killzones `07–10` & `12–16 UTC` (`14–17` & `19–23 VN`) | SL sau điểm quét (`0.8–2.5×ATR`), `RR 1:2.0` |
-| **`m15_intraday`** | `M15` | `EMA 20/50` + `ADX >= 18` + hồi về `EMA 20` (5 nến) + `RSI` + `MACD` | `H1 EMA 20/50` | `07–17 UTC` (`14:00–00:00 VN`) | `SL = 1.0×ATR`, `RR 1:2.0` |
+| **`ict_intraday`** | `M5` | Quét thanh khoản **Asia H/L (`00–07 UTC`) / Swing H/L** → nến xung lực `>= 0.4×ATR` tạo **MSS + Fair Value Gap (FVG)** | `H1 EMA 20/50` | Killzones `07–10` & `13–16 UTC` (`14–17` & `20–23 VN`) | SL sau điểm quét (`0.8–2.5×ATR`), `RR 1:2.0` |
+| **`m15_intraday`** | `M15` | `EMA 20/50` + `ADX >= 18` + hồi về `EMA 20` (5 nến) + `RSI` + `MACD` | `H1 EMA 20/50` | `07–10` & `13–16 UTC` (`14–17` & `20–23 VN`) | `SL = 1.0×ATR`, `RR 1:2.0` |
 
 - **Quản lý lệnh thông minh (`evaluate_trade_management`):**
   - Cả 2 mode gợi ý dời SL hòa vốn (`+50% TP`, đệm `+$0.50`) và khóa lời (`+75% TP` → khóa `+45% TP`) khi nến hụt lực.
-  - Riêng `ict_intraday` **bỏ cảnh báo cắt sớm theo `EMA50`** để tôn trọng cấu trúc SL sau đỉnh/đáy quét thanh khoản; `m15_intraday` kiểm tra cắt sớm theo **đúng nến `M15`**.
-- **Hiệu quả backtest (`ict_intraday,m15_intraday`):**
+  - Cả `ict_intraday` lẫn `m15_intraday` đều **bỏ cảnh báo cắt sớm (`close_now`)** để tránh cắt non các lệnh pullback/retest (`enable_early_exit_close_now=False`).
+- **Hiệu quả backtest ngắn hạn trước nâng cấp `C1`:**
   - **33 ngày (`24/10 – 26/11`):** `36` lệnh (`22W / 14L`), **WR `61.1%`**, MaxDD `$57.30`, **`$186.49` (`+$86.49`)**
   - **Tuần `16/11 – 21/11`:** `16` lệnh (`11W / 5L`), **WR `68.8%`**, MaxDD `$36.75`, **`$148.03` (`+$48.03`)**
   - **Tuần `23/11 – 26/11` (có tin USD):** `4` lệnh (`2W / 2L`), **WR `50.0%`**, MaxDD `$21.55`, **`$122.47` (`+$22.47`)**
@@ -71,3 +71,14 @@ Tài liệu lưu trữ cấu hình chiến lược đang chạy thực tế trê
   - `M15_ICT only`: `11` lệnh (WR `45.5%`, DD `$48.97`, **`-$37.29`**) | `2` lệnh (`-$15.67`) | `1` lệnh (`-$13.54`).
   - `M15_ICT + M15_INTRADAY PB`: `15` lệnh (WR `46.7%`, DD `$53.36`, **`-$30.72`**) | `8` lệnh (`+$107.74`) | `2` lệnh (`+$3.92`).
 - **Kết luận giữ nguyên `ict_intraday,m15_intraday`:** Chờ `3` nến `M15` (`45 phút`) mới xác nhận `MSS+FVG` làm SL cấu trúc bị đẩy rộng (`$10.66–$18.95`/lệnh thua) và hụt các nhịp quét nhanh phiên London/NY, nên không thêm `m15_ict` vào bot.
+
+---
+
+## 5. Backtest dài hạn ~3 năm (`04/01/2024 – 02/12/2026`) & Nâng cấp `C1`
+
+- **Dữ liệu tối đa trên Capital.com `GOLD`:** `M5=207,045` (`02/01/2024 – 02/12/2026`), `M15=69,068`, `H1=18,881`, `H4=5,532`, `spread=$0.50`.
+- **So sánh `0. Baseline` vs `C1` (`H1 20/50`, chỉ đánh `07–10` & `13–16 UTC`, tắt `close_now` trên `m15_intraday`, `RR=2.0`) vs các cấu hình `H4` (`C4/C5/C6`):**
+  - `0. Baseline` (`Fixed 0.01 lot`, `$1,000`): `1,756` lệnh, WR `44.8%`, PF `1.04`, DD `$432.00` (`30.6%`), **`+$293.64`** (`2024-H2` âm `-$13.74`; trên `$500 Risk 2%` tụt còn `$177.34`).
+  - **`C1` (`Fixed 0.01 lot`, `$1,000`):** `1,418` lệnh (`330 TP / 152 BE / 936 SL`), WR `47.5%`, **PF `1.11`**, DD `$421.94` (`28.0%`), **`+$735.70`** *(dương cả `3/3` năm và `6/6` nửa-năm: `2024-H1 +$203.32`, `2024-H2 +$31.26`, `2025-H1 +$0.13`, `2025-H2 +$85.10`, `2026-H1 +$216.96`, `2026-H2 +$198.93`)*. Trên **`$500 Risk 2%`**: **`$1,550.79` (`+210%`, DD `38.6%`)**.
+  - Các biến thể `H4` (`C4/C5/C6`) chỉ đẹp ở `2026-H2` (`+$175–$208`), nhưng gãy nặng ở `2024-H2` (`-$90` đến `-$113`), `2025-H1` (`-$18` đến `-$43`) và `2026-H1` (`-$172` đến `-$203`), và cháy tài khoản `$100` (`Fixed 0.01`).
+- **Lưu ý vốn:** Với SL tự nhiên của `XAUUSD` (`$10–$25` ở `0.01` lot) và `DD ~$422` trên `0.01` lot qua gần 3 năm, vốn `$100` (`Risk 10%`) rất dễ bị chặn lot sớm; mức vốn phù hợp cho tài khoản Standard là từ `~$500` (`Risk 2%`), hoặc dùng tài khoản Cent nếu vốn nhỏ.

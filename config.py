@@ -64,13 +64,15 @@ class StrategyConfig:
     max_tp_usd: float = 0.0
     session_start_utc: int = 7   # London open
     session_end_utc: int = 17    # London/NY overlap end
+    session_windows_utc: Tuple[Tuple[int, int], ...] = ()
     use_session_filter: bool = True
+    enable_early_exit_close_now: bool = True
     breakeven_atr_trigger: float = 0.0  # Move SL to entry after +N ATR (0 disables)
     htf_timeframe: str = ""             # Optional higher-TF trend filter (e.g. "M15", "H1")
     htf_ema_fast: int = 20
     htf_ema_slow: int = 50
     strategy_type: str = "trend_pullback"  # "trend_pullback" or "ict"
-    ict_killzones_utc: Tuple[Tuple[int, int], ...] = ((7, 10), (12, 16))
+    ict_killzones_utc: Tuple[Tuple[int, int], ...] = ((7, 10), (13, 16))
 
 
 @dataclass(frozen=True)
@@ -94,7 +96,7 @@ STRATEGY_PRESETS: Dict[str, StrategyConfig] = {
         htf_timeframe="H1",
         htf_ema_fast=20,
         htf_ema_slow=50,
-        ict_killzones_utc=((7, 10), (12, 16)),
+        ict_killzones_utc=((7, 10), (13, 16)),
     ),
     "m15_intraday": StrategyConfig(
         timeframe="M15",
@@ -107,6 +109,8 @@ STRATEGY_PRESETS: Dict[str, StrategyConfig] = {
         max_sl_usd=0.0,
         max_tp_usd=0.0,
         use_session_filter=True,
+        session_windows_utc=((7, 10), (13, 16)),
+        enable_early_exit_close_now=False,
         htf_timeframe="H1",
         htf_ema_fast=20,
         htf_ema_slow=50,
