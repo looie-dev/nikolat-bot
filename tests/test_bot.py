@@ -827,7 +827,15 @@ class TestBrokersAndBotLoop(unittest.TestCase):
     def test_manual_confirm_via_telegram_reply_and_button(self):
         self.assertEqual(parse_telegram_text_command("vào"), ("enter", None))
         self.assertEqual(parse_telegram_text_command("Vào 3501.25"), ("enter", 3501.25))
+        self.assertEqual(parse_telegram_text_command("entry 3501.25"), ("enter", 3501.25))
+        self.assertEqual(parse_telegram_text_command("1"), ("enter", None))
+        self.assertEqual(parse_telegram_text_command("3501.25"), ("price", 3501.25))
+        self.assertEqual(parse_telegram_text_command("3501,25"), ("price", 3501.25))
+        self.assertEqual(parse_telegram_text_command("3,501.25"), ("price", 3501.25))
+        self.assertEqual(parse_telegram_text_command("@ 3501.25"), ("price", 3501.25))
         self.assertEqual(parse_telegram_text_command("bỏ qua"), ("skip", None))
+        self.assertEqual(parse_telegram_text_command("hủy"), ("skip", None))
+        self.assertEqual(parse_telegram_text_command("0"), ("skip", None))
         self.assertEqual(parse_telegram_text_command("đóng 3510.5"), ("close", 3510.5))
         self.assertEqual(parse_telegram_text_command("/sl 3520.5"), ("movesl", 3520.5))
         self.assertEqual(parse_telegram_text_command("/status@xauusd_bot"), ("status", None))
@@ -920,6 +928,185 @@ class TestBrokersAndBotLoop(unittest.TestCase):
             bot.run_once()
             self.assertEqual(len(broker.get_open_positions()), 0)
             notifier.notify_position_closed.assert_called_once()
+
+    def test_tick_button_prompts_and_waits_for_exact_entry_price(self):
+        tg = TelegramNotifier(TelegramConfig(bot_token="tok", chat_id="123"))
+        sent = []
+        tg.send_message_with_id = lambda text, reply_markup=None: (sent.append((text, reply_markup)) or 701)
+        prompt_id = tg.notify_entry_price_prompt("BUY", 3500.0, 3492.0, 3516.0, "ICT_INTRADAY")
+        self.assertEqual(prompt_id, 701)
+        self.assertIn("NHẬP GIÁ ENTRY", sent[0][0])
+        self.assertTrue(sent[0][1]["force_reply"])
+        tg.notify_tracking_confirmed("BUY", 3501.25, "PAPER-1", "ICT_INTRADAY", stop_loss=3493.25, take_profit=3517.25)
+        self.assertIn("3493.25", sent[1][0])
+        self.assertIn("3517.25", sent[1][0])
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            candles = list(TestStrategy._build_bull_pullback_candles())
+            b_cfg = BrokerConfig(
+                provider="paper",
+                paper_initial_balance=100.0,
+                paper_contract_size=100.0,
+                paper_state_file=str(Path(tmpdir) / "paper.json"),
+            )
+            broker = PaperBroker(b_cfg, candle_fetcher=lambda tf, cnt: candles)
+            notifier = MagicMock()
+            notifier.get_latest_update_offset.return_value = 10
+            notifier.notify_order_opened.return_value = 501
+            notifier.notify_entry_price_prompt.return_value = 502
+            notifier.notify_tracking_confirmed.return_value = 503
+            notifier.poll_updates.return_value = ([], 10)
+            nf = NewsFilter(buffer_minutes=15)
+            nf.set_events_for_test([])
+
+            prof = StrategyProfile(
+                name="M5_SCALP",
+                strategy=StrategyConfig(
+                    timeframe="M5", ema_fast=50, ema_slow=200, adx_min=0.0,
+                    pullback_lookback=6, pullback_atr_tolerance=0.6,
+                    rsi_buy_min=40.0, rsi_buy_max=72.0, sl_atr_mult=1.2, rr_ratio=1.7,
+                    use_session_filter=True,
+                ),
+            )
+            bot_cfg = BotConfig(
+                strategy=prof.strategy,
+                risk=RiskConfig(
+                    risk_percent=10.0, max_open_positions=2, max_positions_per_mode=1,
+                    max_spread_usd=1.0, cooldown_candles=0,
+                ),
+                broker=b_cfg,
+                telegram=TelegramConfig(bot_token="x", chat_id="y"),
+                strategy_profiles=(prof,),
+                manual_confirm_tracking=True,
+                bot_state_file=str(Path(tmpdir) / "bot_state.json"),
+            )
+            bot = TradingBot(bot_cfg, broker=broker, notifier=notifier, news_filter=nf)
+            bot.initialize()
+
+            # 1. Signal fires -> pending confirmation created
+            sig = bot.run_once()
+            self.assertIsNotNone(sig)
+            orig_sl_dist = abs(sig.entry_price - sig.stop_loss)
+            orig_tp_dist = abs(sig.take_profit - sig.entry_price)
+            cid = next(iter(bot._pending_confirmations.keys()))
+
+            # 2. Bare price sent BEFORE tapping ✅ (and not replying to signal) is ignored safely
+            notifier.poll_updates.return_value = (
+                [TelegramUserAction(action="price", custom_price=2146.35)],
+                11,
+            )
+            bot.run_once()
+            self.assertEqual(len(broker.get_open_positions()), 0)
+            self.assertIn(cid, bot._pending_confirmations)
+
+            # 3. User taps ✅ -> enters awaiting_entry state, clears signal buttons, and sends ForceReply prompt
+            notifier.poll_updates.return_value = (
+                [TelegramUserAction(action="enter", target_id=cid, reply_to_message_id=501, callback_query_id="cb_tick")],
+                12,
+            )
+            bot.run_once()
+            self.assertEqual(len(broker.get_open_positions()), 0)
+            self.assertTrue(bot._pending_confirmations[cid]["awaiting_entry"])
+            self.assertEqual(bot._pending_confirmations[cid]["prompt_msg_id"], 502)
+            self.assertEqual(bot._msg_to_confirm[502], cid)
+            notifier.clear_inline_buttons.assert_called_with(501)
+            notifier.notify_entry_price_prompt.assert_called_once()
+
+            # 4. Restart bot from persisted state -> awaiting_entry and prompt_msg_id remain intact
+            bot_restarted = TradingBot(bot_cfg, broker=PaperBroker(b_cfg, candle_fetcher=lambda tf, cnt: candles), notifier=notifier, news_filter=nf)
+            bot_restarted.initialize()
+            self.assertTrue(bot_restarted._pending_confirmations[cid]["awaiting_entry"])
+            self.assertEqual(bot_restarted._msg_to_confirm[502], cid)
+
+            # 5. Implausible price (e.g. lot size 0.02) is rejected without discarding awaiting_entry
+            notifier.poll_updates.return_value = (
+                [TelegramUserAction(action="price", custom_price=0.02)],
+                13,
+            )
+            bot_restarted.run_once()
+            self.assertEqual(len(bot_restarted.broker.get_open_positions()), 0)
+            self.assertTrue(bot_restarted._pending_confirmations[cid]["awaiting_entry"])
+
+            # 6. User sends exact entry price 2146.35 (without even needing reply_to_message_id) -> opens & tracks at 2146.35
+            notifier.poll_updates.return_value = (
+                [TelegramUserAction(action="price", custom_price=2146.35)],
+                14,
+            )
+            bot_restarted.run_once()
+            positions = bot_restarted.broker.get_open_positions()
+            self.assertEqual(len(positions), 1)
+            self.assertEqual(positions[0].entry_price, 2146.35)
+            self.assertAlmostEqual(2146.35 - positions[0].stop_loss, orig_sl_dist, places=2)
+            self.assertAlmostEqual(positions[0].take_profit - 2146.35, orig_tp_dist, places=2)
+            self.assertEqual(len(bot_restarted._pending_confirmations), 0)
+            self.assertNotIn(501, bot_restarted._msg_to_confirm)
+            self.assertNotIn(502, bot_restarted._msg_to_confirm)
+            notifier.notify_tracking_confirmed.assert_called_once_with(
+                side=sig.side,
+                entry_price=2146.35,
+                position_id=positions[0].position_id,
+                mode_label="M5_SCALP",
+                stop_loss=positions[0].stop_loss,
+                take_profit=positions[0].take_profit,
+            )
+
+    def test_tick_and_exact_entry_in_same_poll_batch_skips_redundant_prompt(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            candles = list(TestStrategy._build_bull_pullback_candles())
+            b_cfg = BrokerConfig(
+                provider="paper",
+                paper_initial_balance=100.0,
+                paper_contract_size=100.0,
+                paper_state_file=str(Path(tmpdir) / "paper.json"),
+            )
+            broker = PaperBroker(b_cfg, candle_fetcher=lambda tf, cnt: candles)
+            notifier = MagicMock()
+            notifier.get_latest_update_offset.return_value = 20
+            notifier.notify_order_opened.return_value = 601
+            notifier.notify_tracking_confirmed.return_value = 602
+            notifier.poll_updates.return_value = ([], 20)
+            nf = NewsFilter(buffer_minutes=15)
+            nf.set_events_for_test([])
+
+            prof = StrategyProfile(
+                name="M5_SCALP",
+                strategy=StrategyConfig(
+                    timeframe="M5", ema_fast=50, ema_slow=200, adx_min=0.0,
+                    pullback_lookback=6, pullback_atr_tolerance=0.6,
+                    rsi_buy_min=40.0, rsi_buy_max=72.0, sl_atr_mult=1.2, rr_ratio=1.7,
+                    use_session_filter=True,
+                ),
+            )
+            bot_cfg = BotConfig(
+                strategy=prof.strategy,
+                risk=RiskConfig(
+                    risk_percent=10.0, max_open_positions=2, max_positions_per_mode=1,
+                    max_spread_usd=1.0, cooldown_candles=0,
+                ),
+                broker=b_cfg,
+                telegram=TelegramConfig(bot_token="x", chat_id="y"),
+                strategy_profiles=(prof,),
+                manual_confirm_tracking=True,
+            )
+            bot = TradingBot(bot_cfg, broker=broker, notifier=notifier, news_filter=nf)
+            bot.initialize()
+            bot.run_once()
+            cid = next(iter(bot._pending_confirmations.keys()))
+
+            # User taps ✅ and immediately types 2146.10 in the same polling interval
+            notifier.poll_updates.return_value = (
+                [
+                    TelegramUserAction(action="enter", target_id=cid, reply_to_message_id=601, callback_query_id="cb_fast"),
+                    TelegramUserAction(action="price", custom_price=2146.10),
+                ],
+                21,
+            )
+            bot.run_once()
+            positions = broker.get_open_positions()
+            self.assertEqual(len(positions), 1)
+            self.assertEqual(positions[0].entry_price, 2146.10)
+            notifier.notify_entry_price_prompt.assert_not_called()
+            notifier.notify_tracking_confirmed.assert_called_once()
 
     def test_htf_filter_blocks_counter_trend_and_allows_aligned(self):
         bull_ltf = TestStrategy._build_bull_pullback_candles()

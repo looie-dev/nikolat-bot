@@ -20,7 +20,7 @@ Kết hợp các bộ lọc hiệu quả đã kiểm chứng trên XAUUSD:
 - **Điểm vào Pullback:** Giá hồi về vùng `EMA50` trong vòng 5 nến gần nhất rồi đóng nến xác nhận quay lại xu hướng.
 - **Động lượng (`RSI 14` + `MACD 12,26,9`):** RSI nằm trong vùng lành mạnh (`40–68` cho BUY, `32–60` cho SELL) và đang quay đầu đúng hướng + MACD Histogram cắt/móc theo xu hướng.
 - **SL / TP động thuần theo `ATR(14)`:** Chạy đồng thời `STRATEGY_MODES=ict_intraday,m15_intraday` kết hợp **`ict_intraday`** trên `M5` (quét thanh khoản Asia High/Low & Swing H/L → phá cấu trúc `MSS` + `Fair Value Gap`) và **`m15_intraday`** (`EMA 20/50`, `ADX >= 18`, `SL = 1.0 × ATR`, `RR 1:2.0`), cả 2 mode đều chạy trong Killzones `07–10` & `13–16 UTC` (`14–17` & `20–23 VN`, bỏ khung nhiễu `12:00 UTC`) và lọc xu hướng khung lớn **`H1 EMA 20/50`**. *(Các mode cũ & kết quả backtest 3 năm được lưu tại [docs/STRATEGY_ARCHIVE.md](docs/STRATEGY_ARCHIVE.md)).*
-- **Theo dõi lệnh thủ công & Quản lý lệnh thông minh:** Bấm nút `✅` / `🛡` / `🔒` hoặc dùng các lệnh Telegram (`/status`, `/news`, `/pause`, `/resume`, `/sl <giá>`, `vào <giá>`, `đóng <giá>`).
+- **Theo dõi lệnh thủ công & Quản lý lệnh thông minh:** Khi có lệnh gợi ý, bấm nút `✅` rồi gửi chính xác giá entry vừa vào (VD: `3501.25`, hoặc reply `vào <giá>`); quản lý lệnh bằng nút `🛡` / `🔒` hoặc lệnh Telegram (`/status`, `/news`, `/pause`, `/resume`, `/sl <giá>`, `đóng <giá>`).
 - **Bộ lọc an toàn & Quản lý vốn:**
   - Chặn mở lệnh mới `±15 phút` quanh tin **USD High-Impact** và nhắc trước `30 phút` khi đang giữ lệnh mở; nhắc cuối tuần vào tối thứ Sáu.
   - Chặn khi **spread** vượt `MAX_SPREAD_USD`, tự giảm phân nửa risk sau chuỗi thua liên tiếp (`LOSS_STREAK_REDUCE_AFTER=2`).

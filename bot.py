@@ -139,6 +139,9 @@ class TradingBot:
                 "mode": str(item["mode"]),
                 "msg_id": item.get("msg_id"),
                 "created_at": int(item["created_at"]),
+                "awaiting_entry": bool(item.get("awaiting_entry", False)),
+                "awaiting_since": item.get("awaiting_since"),
+                "prompt_msg_id": item.get("prompt_msg_id"),
             }
         payload = {
             "position_modes": self._position_modes,
@@ -204,6 +207,9 @@ class TradingBot:
                     "mode": str(raw["mode"]),
                     "msg_id": raw.get("msg_id"),
                     "created_at": int(raw["created_at"]),
+                    "awaiting_entry": bool(raw.get("awaiting_entry", False)),
+                    "awaiting_since": raw.get("awaiting_since"),
+                    "prompt_msg_id": raw.get("prompt_msg_id"),
                 }
             except Exception as exc:
                 logger.warning("Skipping corrupt pending confirmation %s: %s", cid, exc)
@@ -457,17 +463,21 @@ class TradingBot:
                 mode_label=profile.name,
                 confirm_id=confirm_id,
             )
+            valid_msg_id = msg_id if isinstance(msg_id, int) and msg_id > 0 else None
             self._pending_confirmations[confirm_id] = {
                 "signal": live_sig,
                 "size": decision.size,
                 "risk_usd": decision.risk_usd,
                 "spread": quote_spread,
                 "mode": profile.name,
-                "msg_id": msg_id,
+                "msg_id": valid_msg_id,
                 "created_at": int(time.time()),
+                "awaiting_entry": False,
+                "awaiting_since": None,
+                "prompt_msg_id": None,
             }
-            if msg_id:
-                self._msg_to_confirm[msg_id] = confirm_id
+            if valid_msg_id:
+                self._msg_to_confirm[valid_msg_id] = confirm_id
             self._save_runtime_state()
             logger.info("[%s] Sent signal %s waiting for Telegram confirmation", profile.name, confirm_id)
             return live_sig
@@ -516,16 +526,52 @@ class TradingBot:
         self.notifier.send_message(f"⚠️ <b>LỖI ĐẶT LỆNH [{profile.name}]:</b> {result.message}")
         return None
 
-    def _resolve_pending_id(self, act: TelegramUserAction) -> Optional[str]:
+    def _resolve_pending_id(self, act: TelegramUserAction, awaiting_only: bool = False) -> Optional[str]:
         if act.target_id and act.target_id in self._pending_confirmations:
             return act.target_id
         if act.reply_to_message_id and act.reply_to_message_id in self._msg_to_confirm:
             cid = self._msg_to_confirm[act.reply_to_message_id]
             if cid in self._pending_confirmations:
                 return cid
+        awaiting = [
+            (idx, cid, int(item.get("awaiting_since") or 0))
+            for idx, (cid, item) in enumerate(self._pending_confirmations.items())
+            if item.get("awaiting_entry")
+        ]
+        if awaiting:
+            return max(awaiting, key=lambda x: (x[2], x[0]))[1]
+        if awaiting_only:
+            return None
         if self._pending_confirmations:
             return list(self._pending_confirmations.keys())[-1]
         return None
+
+    def _pop_pending_confirmation(self, cid: str) -> Optional[Dict[str, Any]]:
+        item = self._pending_confirmations.pop(cid, None)
+        if not item:
+            return None
+        for key in ("msg_id", "prompt_msg_id"):
+            mid = item.get(key)
+            if isinstance(mid, int) and mid > 0:
+                self._msg_to_confirm.pop(mid, None)
+        return item
+
+    def _send_entry_price_prompt(self, cid: str) -> bool:
+        pending = self._pending_confirmations.get(cid)
+        if not pending or not pending.get("awaiting_entry"):
+            return False
+        sig: TradeSignal = pending["signal"]
+        prompt_msg_id = self.notifier.notify_entry_price_prompt(
+            side=sig.side,
+            suggested_entry=sig.entry_price,
+            stop_loss=sig.stop_loss,
+            take_profit=sig.take_profit,
+            mode_label=str(pending.get("mode", "")),
+        )
+        if isinstance(prompt_msg_id, int) and prompt_msg_id > 0:
+            pending["prompt_msg_id"] = prompt_msg_id
+            self._msg_to_confirm[prompt_msg_id] = cid
+        return True
 
     def _resolve_position_id(self, act: TelegramUserAction) -> Optional[str]:
         if act.target_id and act.target_id in self._tracked_positions:
@@ -574,20 +620,62 @@ class TradingBot:
             return round(entry_override - sl_dist, 2), round(entry_override + tp_dist, 2)
         return round(entry_override + sl_dist, 2), round(entry_override - tp_dist, 2)
 
-    def _handle_enter_action(self, act: TelegramUserAction, now: int) -> bool:
-        cid = self._resolve_pending_id(act)
+    def _handle_enter_action(
+        self,
+        act: TelegramUserAction,
+        now: int,
+        prompt_queue: Optional[List[str]] = None,
+    ) -> bool:
+        # Tapping ✅ on a signal puts it into awaiting-entry state and asks for the exact fill price.
+        if act.action == "enter" and act.callback_query_id is not None and act.custom_price is None:
+            cid = self._resolve_pending_id(act)
+            if not cid:
+                self.notifier.answer_callback_query(act.callback_query_id, "Tín hiệu đã hết hạn hoặc đã xử lý")
+                if isinstance(act.reply_to_message_id, int) and act.reply_to_message_id > 0:
+                    self.notifier.clear_inline_buttons(act.reply_to_message_id)
+                return False
+            pending = self._pending_confirmations[cid]
+            msg_id = pending.get("msg_id") or act.reply_to_message_id
+            if isinstance(msg_id, int) and msg_id > 0:
+                self.notifier.clear_inline_buttons(msg_id)
+            if pending.get("awaiting_entry"):
+                self.notifier.answer_callback_query(act.callback_query_id, "Đang chờ bạn gửi giá entry chính xác")
+                return False
+            pending["awaiting_entry"] = True
+            pending["awaiting_since"] = now
+            pending["created_at"] = max(int(pending["created_at"]), now)
+            self.notifier.answer_callback_query(act.callback_query_id, "Hãy gửi chính xác giá entry bạn vừa vào")
+            if prompt_queue is not None:
+                prompt_queue.append(cid)
+            else:
+                self._send_entry_price_prompt(cid)
+            return True
+
+        cid = self._resolve_pending_id(act, awaiting_only=(act.action == "price"))
         if not cid:
             if act.callback_query_id:
                 self.notifier.answer_callback_query(act.callback_query_id, "Tín hiệu đã hết hạn hoặc đã xử lý")
             return False
-        pending = self._pending_confirmations.pop(cid)
+
+        pending = self._pending_confirmations[cid]
         sig: TradeSignal = pending["signal"]
+        entry_override = act.custom_price
+        if entry_override is not None:
+            max_deviation = max(100.0, 0.15 * sig.entry_price)
+            if entry_override <= 0 or abs(entry_override - sig.entry_price) > max_deviation:
+                self.notifier.send_message(
+                    f"⚠️ Giá entry <code>{entry_override:.2f}</code> lệch quá xa tín hiệu "
+                    f"(<code>{sig.entry_price:.2f}</code>) — vui lòng gửi lại chính xác giá vừa vào "
+                    f"hoặc gửi <code>bỏ</code> để hủy."
+                )
+                return False
+
+        pending = self._pop_pending_confirmation(cid) or pending
         msg_id = pending.get("msg_id")
-        if msg_id:
-            self._msg_to_confirm.pop(msg_id, None)
+        prompt_msg_id = pending.get("prompt_msg_id")
+        if isinstance(msg_id, int) and msg_id > 0:
             self.notifier.clear_inline_buttons(msg_id)
 
-        entry_override = act.custom_price
         adj_sl, adj_tp = self._reanchor_sl_tp(sig, entry_override)
         order_kwargs: Dict[str, Any] = {
             "side": sig.side,
@@ -625,11 +713,12 @@ class TradingBot:
             entry_price=fill_p,
             position_id=result.order_id,
             mode_label=mode_name,
+            stop_loss=adj_sl,
+            take_profit=adj_tp,
         )
-        if conf_msg_id:
-            self._msg_to_position[conf_msg_id] = result.order_id
-        if msg_id:
-            self._msg_to_position[msg_id] = result.order_id
+        for mid in (conf_msg_id, msg_id, prompt_msg_id):
+            if isinstance(mid, int) and mid > 0:
+                self._msg_to_position[mid] = result.order_id
         if entry_override is not None and entry_override > 0:
             diff = abs(fill_p - sig.entry_price)
             if diff >= max(1.0, 2.0 * float(pending.get("spread", 0.5))):
@@ -714,11 +803,18 @@ class TradingBot:
         state_changed = False
         # Expire unconfirmed signals older than 20 minutes (default skipped)
         for k in [cid for cid, v in self._pending_confirmations.items() if now - v["created_at"] > 1200]:
-            item = self._pending_confirmations.pop(k)
+            item = self._pop_pending_confirmation(k)
+            if not item:
+                continue
             state_changed = True
-            if item.get("msg_id"):
-                self._msg_to_confirm.pop(item["msg_id"], None)
-                self.notifier.clear_inline_buttons(item["msg_id"])
+            mid = item.get("msg_id")
+            if isinstance(mid, int) and mid > 0:
+                self.notifier.clear_inline_buttons(mid)
+            if item.get("awaiting_entry"):
+                sig: TradeSignal = item["signal"]
+                self.notifier.send_message(
+                    f"⌛ Hết thời gian chờ nhập giá entry cho tín hiệu {sig.side} [{item.get('mode', '')}] — đã hủy."
+                )
 
         polled = self.notifier.poll_updates(self._tg_offset)
         if not isinstance(polled, tuple) or len(polled) != 2:
@@ -733,6 +829,7 @@ class TradingBot:
                 self._save_runtime_state()
             return
 
+        deferred_prompt_cids: List[str] = []
         for act in actions:
             if act.action in ("status", "news", "help"):
                 self._deferred_info_actions.append(act)
@@ -748,16 +845,16 @@ class TradingBot:
                 self._paused = False
                 state_changed = True
                 self.notifier.send_message("▶️ <b>ĐÃ BẬT LẠI QUÉT TÍN HIỆU MỚI</b>")
-            elif act.action == "enter":
-                state_changed |= self._handle_enter_action(act, now)
+            elif act.action in ("enter", "price"):
+                state_changed |= self._handle_enter_action(act, now, prompt_queue=deferred_prompt_cids)
             elif act.action == "skip":
                 cid = self._resolve_pending_id(act)
                 if cid:
-                    pending = self._pending_confirmations.pop(cid)
+                    pending = self._pop_pending_confirmation(cid)
                     state_changed = True
-                    if pending.get("msg_id"):
-                        self._msg_to_confirm.pop(pending["msg_id"], None)
-                        self.notifier.clear_inline_buttons(pending["msg_id"])
+                    mid = pending.get("msg_id") if pending else None
+                    if isinstance(mid, int) and mid > 0:
+                        self.notifier.clear_inline_buttons(mid)
                 if act.callback_query_id:
                     self.notifier.answer_callback_query(act.callback_query_id, "Đã bỏ qua")
                 self.notifier.send_message("👌 Đã bỏ qua tín hiệu — bot sẽ không theo dõi lệnh này.")
@@ -765,6 +862,10 @@ class TradingBot:
                 state_changed |= self._handle_movesl_action(act)
             elif act.action == "close":
                 state_changed |= self._handle_close_action(act)
+
+        for cid in deferred_prompt_cids:
+            if self._send_entry_price_prompt(cid):
+                state_changed = True
 
         if state_changed:
             self._save_runtime_state()
@@ -791,7 +892,7 @@ class TradingBot:
                     "• <code>/news</code> — Lịch tin USD High-Impact tuần này\n"
                     "• <code>/pause</code> / <code>/resume</code> — Tạm dừng hoặc bật lại báo kèo mới\n"
                     "• <code>/sl 3570.5</code> — Cập nhật mức SL bot đang theo dõi\n"
-                    "• Trả lời tín hiệu: <code>vào [giá]</code>, <code>bỏ</code>, <code>đóng [giá]</code>"
+                    "• Xác nhận lệnh: bấm <code>✅</code> rồi gửi giá entry (VD: <code>3501.25</code>) hoặc reply <code>vào [giá]</code>, <code>bỏ</code>, <code>đóng [giá]</code>"
                 )
             elif act.action == "news":
                 events = self.news_filter.upcoming_events(hours=168)

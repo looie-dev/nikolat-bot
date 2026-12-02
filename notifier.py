@@ -14,16 +14,33 @@ from strategy import TradeSignal
 
 logger = logging.getLogger(__name__)
 
-_ENTER_RE = re.compile(r"^(?:vào|vao|đã vào|da vao|enter|ok|in|1)(?:\s+([0-9]+(?:\.[0-9]+)?))?$")
-_SKIP_RE = re.compile(r"^(?:bỏ|bo|bỏ qua|bo qua|skip|no|0)$")
-_CLOSE_RE = re.compile(r"^(?:đóng|dong|đã đóng|da dong|close|exit|out)(?:\s+([0-9]+(?:\.[0-9]+)?))?$")
-_SL_RE = re.compile(r"^/?sl(?:@[a-z0-9_]+)?\s+([0-9]+(?:\.[0-9]+)?)$")
+_PRICE_NUM = r"([0-9]+(?:,[0-9]{3})*(?:\.[0-9]+)?|[0-9]+(?:[.,][0-9]+)?)"
+_ENTER_RE = re.compile(rf"^(?:vào|vao|đã vào|da vao|enter|ok|in|1)(?:\s+{_PRICE_NUM})?$")
+_ENTER_PRICE_RE = re.compile(rf"^entry\s+{_PRICE_NUM}$")
+_SKIP_RE = re.compile(r"^(?:bỏ|bo|bỏ qua|bo qua|hủy|huy|skip|cancel|no|0)$")
+_CLOSE_RE = re.compile(rf"^(?:đóng|dong|đã đóng|da dong|close|exit|out)(?:\s+{_PRICE_NUM})?$")
+_SL_RE = re.compile(rf"^/?sl(?:@[a-z0-9_]+)?\s+{_PRICE_NUM}$")
 _CMD_RE = re.compile(r"^/?(status|news|pause|resume|help)(?:@[a-z0-9_]+)?$")
+_BARE_PRICE_RE = re.compile(rf"^(?:@|giá|gia)?\s*{_PRICE_NUM}$")
+
+
+def _parse_price_str(raw: str) -> Optional[float]:
+    s = raw.strip()
+    if not s:
+        return None
+    if "," in s and "." in s:
+        s = s.replace(",", "")
+    elif "," in s:
+        s = s.replace(",", ".")
+    try:
+        return float(s)
+    except ValueError:
+        return None
 
 
 @dataclass(frozen=True)
 class TelegramUserAction:
-    action: str  # "enter", "skip", "close", "movesl", "status", "news", "pause", "resume", "help"
+    action: str  # "enter", "price", "skip", "close", "movesl", "status", "news", "pause", "resume", "help"
     target_id: str = ""
     reply_to_message_id: Optional[int] = None
     callback_query_id: Optional[str] = None
@@ -31,26 +48,32 @@ class TelegramUserAction:
 
 
 def parse_telegram_text_command(text: str) -> Optional[Tuple[str, Optional[float]]]:
-    """Parse short Vietnamese/English Telegram replies and slash commands."""
+    """Parse short Vietnamese/English Telegram replies, prices, and slash commands."""
     cleaned = " ".join((text or "").strip().lower().split())
     if not cleaned:
         return None
     m_enter = _ENTER_RE.match(cleaned)
     if m_enter:
-        price = float(m_enter.group(1)) if m_enter.group(1) else None
+        price = _parse_price_str(m_enter.group(1)) if m_enter.group(1) else None
         return ("enter", price)
+    m_entry = _ENTER_PRICE_RE.match(cleaned)
+    if m_entry:
+        return ("enter", _parse_price_str(m_entry.group(1)))
     if _SKIP_RE.match(cleaned):
         return ("skip", None)
     m_close = _CLOSE_RE.match(cleaned)
     if m_close:
-        price = float(m_close.group(1)) if m_close.group(1) else None
+        price = _parse_price_str(m_close.group(1)) if m_close.group(1) else None
         return ("close", price)
     m_sl = _SL_RE.match(cleaned)
     if m_sl:
-        return ("movesl", float(m_sl.group(1)))
+        return ("movesl", _parse_price_str(m_sl.group(1)))
     m_cmd = _CMD_RE.match(cleaned)
     if m_cmd:
         return (m_cmd.group(1), None)
+    m_price = _BARE_PRICE_RE.match(cleaned)
+    if m_price:
+        return ("price", _parse_price_str(m_price.group(1)))
     return None
 
 
@@ -199,7 +222,7 @@ class TelegramNotifier:
                 chat_id = str((msg.get("chat") or {}).get("id", ""))
                 if chat_id != authorized_chat:
                     continue
-                parsed = parse_telegram_text_command(msg.get("text", ""))
+                parsed = parse_telegram_text_command(msg.get("text") or "")
                 if parsed is not None:
                     act, custom_price = parsed
                     reply_to = (msg.get("reply_to_message") or {}).get("message_id")
@@ -279,19 +302,46 @@ class TelegramNotifier:
             }
         return self.send_message_with_id(msg, reply_markup=markup)
 
+    def notify_entry_price_prompt(
+        self,
+        side: str,
+        suggested_entry: float,
+        stop_loss: float,
+        take_profit: float,
+        mode_label: str = "",
+    ) -> Optional[int]:
+        """Ask the trader to reply with the exact fill price after tapping ✅."""
+        mode_tag = f" [{html.escape(mode_label)}]" if mode_label else ""
+        msg = (
+            f"<b>✏️ NHẬP GIÁ ENTRY — XAUUSD {side}{mode_tag}</b>\n"
+            f"• Gợi ý: <code>{suggested_entry:.2f}</code> | SL <code>{stop_loss:.2f}</code> | TP <code>{take_profit:.2f}</code>\n"
+            f"• Gửi chính xác giá bạn vừa khớp (VD: <code>{suggested_entry:.2f}</code>) hoặc <code>bỏ</code> để hủy."
+        )
+        markup = {
+            "force_reply": True,
+            "selective": True,
+            "input_field_placeholder": f"VD: {suggested_entry:.2f}",
+        }
+        return self.send_message_with_id(msg, reply_markup=markup)
+
     def notify_tracking_confirmed(
         self,
         side: str,
         entry_price: float,
         position_id: str,
         mode_label: str = "",
+        stop_loss: Optional[float] = None,
+        take_profit: Optional[float] = None,
     ) -> Optional[int]:
         mode_tag = f" [{html.escape(mode_label)}]" if mode_label else ""
-        msg = (
-            f"<b>📌 ĐANG THEO DÕI — XAUUSD {side}{mode_tag}</b>\n"
-            f"• Giá vào: <code>{entry_price:.2f}</code> | Mã: <code>{html.escape(position_id)}</code>\n"
-            f"• Bot sẽ báo nếu cần dời SL hoặc đóng lệnh."
-        )
+        lines = [
+            f"<b>📌 ĐANG THEO DÕI — XAUUSD {side}{mode_tag}</b>",
+            f"• Giá vào: <code>{entry_price:.2f}</code> | Mã: <code>{html.escape(position_id)}</code>",
+        ]
+        if stop_loss is not None and take_profit is not None:
+            lines.append(f"• SL: <code>{stop_loss:.2f}</code> | TP: <code>{take_profit:.2f}</code>")
+        lines.append("• Bot sẽ báo nếu cần dời SL hoặc đóng lệnh.")
+        msg = "\n".join(lines)
         markup = {
             "inline_keyboard": [
                 [{"text": "🔒", "callback_data": f"close:{position_id}"}]
